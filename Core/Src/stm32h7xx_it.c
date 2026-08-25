@@ -82,7 +82,7 @@ void Fault_SaveFromStack(uint32_t *stack_addr){
                         SCB->AFSR, SCB->BFAR, SCB->MMFAR,
                         SCB->ICSR,
                         (uint32_t)uwTick /* ou 0 */);
-  NVIC_SystemReset();
+//  NVIC_SystemReset();
 //  __BKPT(0);
 //  while (1);
 }

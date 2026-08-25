@@ -399,7 +399,7 @@ void ExecCmd(uint8_t *S){
 					break;
 	}
 	//PiscaComm();
-	PiscaCommVermelho();
+//	PiscaCommVermelho();
 //	UsbCmd.Quant = 0;
 	memset(&UsbCmd.Cmd[0], 0, sizeof(UsbCmd.Cmd));
 }

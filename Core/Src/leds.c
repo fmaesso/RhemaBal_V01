@@ -37,7 +37,7 @@ void InitLed(void){
 
 	Led[LED_VERMELHO].LedPort = LED_RED_GPIO_Port;
 	Led[LED_VERMELHO].LedPin = LED_RED_Pin;
-	Led[LED_VERMELHO].Tipo = NO_LED;	//LED_PISCA;
+	Led[LED_VERMELHO].Tipo = LED_PISCA;
 	Led[LED_VERMELHO].TimerOn = 500	/ 10;
 	Led[LED_VERMELHO].TimerOff = 500 / 10;
 	Led[LED_VERMELHO].TempoOn = 500	/ 10;

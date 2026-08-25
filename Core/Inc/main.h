@@ -130,6 +130,8 @@ void Error_Handler(void);
 #define PGA_CS_GPIO_Port GPIOE
 #define CHS_CS_Pin LL_GPIO_PIN_15
 #define CHS_CS_GPIO_Port GPIOE
+#define MODE_PIN_Pin LL_GPIO_PIN_10
+#define MODE_PIN_GPIO_Port GPIOB
 #define PGA_ENB_Pin LL_GPIO_PIN_11
 #define PGA_ENB_GPIO_Port GPIOB
 #define FASE_SIM_Pin LL_GPIO_PIN_15
