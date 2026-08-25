@@ -144,6 +144,10 @@ void RetiraOffset(void){
 #ifdef DIRECT_MODE
 void SendBalDados(uint8_t i){
 //void SendBalDados(void){
+	if(g_usb_mode == USB_MODE_HID_NK700){
+		nk700_hid_on_bal_data(i);
+		return;
+	}
 	char S[200], S1[30];
 	memset((uint8_t *)S, 0, 200);
 	memset((uint8_t *)S1, 0, 30);

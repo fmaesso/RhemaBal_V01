@@ -21,6 +21,7 @@
 #include "balance.h"
 #include "fasectl.h"
 #include "fault_log.h"
+#include "nk700_hid.h"
 
 #include "usb_otg.h"
 #include "usb_device.h"
@@ -88,6 +89,7 @@ void TimerTask(void){
 		CDC_TransmitStream_Supervisor(0);
 		ExecLed();
 		ExecErro();
+		nk700_hid_task();		//Fase 2: no-op se g_usb_mode != USB_MODE_HID_NK700
 		BitTempo10ms = 0;
 	}
 	if(BitTempo100ms){

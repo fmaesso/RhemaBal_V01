@@ -50,6 +50,37 @@ void nk700_hid_init(void);
  */
 void nk700_usb_device_init(void);
 
+/**
+ * Fase 2 — tarefa periódica do modo HID NK700.
+ *
+ * Chamada a partir de TimerTask() (Core/Src/rhemabal.c), no bloco de 10 ms
+ * que já existe. Não faz nada se g_usb_mode != USB_MODE_HID_NK700.
+ *
+ * Responsabilidades:
+ *  - Auto-start: na primeira vez que a USB estiver configurada, emula o
+ *    recebimento do comando "HBT;100" (chama ExecCmd literalmente), porque
+ *    o modo HID não tem canal de comando de onde esse start viria (§11.1:
+ *    o software oficial nunca escreve no endpoint OUT).
+ *  - Cadência do frame G (tacômetro), por tempo: 2192 ms fixo com o eixo
+ *    parado, 120000/RPM ms com o eixo girando (PLANO_EMULACAO_NK700.md §8).
+ *  - Reenvio de qualquer frame que não coube na janela anterior (endpoint
+ *    IN ocupado).
+ */
+void nk700_hid_task(void);
+
+/**
+ * Fase 2 — chamada de dentro de SendBalDados() (Core/Src/balance.c) quando
+ * g_usb_mode == USB_MODE_HID_NK700, no lugar do envio HBI:/HBG: por
+ * printf/CDC. Não recalcula nada: só lê Bal.AmpliValidoSmt[]/FaseValidaSmt[]
+ * (já calculados por RunBalanco()) e monta o frame completo A..B..C..D..E..S
+ * (§4.1) para o endpoint IN.
+ *
+ * @param i  mesmo parâmetro recebido por SendBalDados(); não é usado aqui
+ *           porque em modo HID o firmware roda sempre com RodandoModo == 3
+ *           (auto-start acima), então só o caminho de 2 canais é possível.
+ */
+void nk700_hid_on_bal_data(uint8_t i);
+
 #ifdef __cplusplus
 }
 #endif
