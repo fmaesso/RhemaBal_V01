@@ -11,6 +11,7 @@
 #include <string.h>
 #include <stdlib.h>
 #include "usbd_cdc_acm_if.h"
+#include "nk700_hid.h"
 #include "leds.h"
 #include "arm_math.h"
 #include "ampli.h"
@@ -82,7 +83,9 @@ void SendDataBal(void){
 		uint32_t p = ((Bal.GetSamples * sizeof(adc_type)) / 512);
 		p = (p + 1) * 512;
 //		uint32_t p = (Bal.GetSamples * sizeof(adc_type));
-		CDC_TransmitStream(0, (uint8_t *)ADCBuffer, p);
+		if(g_usb_mode == USB_MODE_CDC_MSC){		//em modo HID o CDC nao existe
+			CDC_TransmitStream(0, (uint8_t *)ADCBuffer, p);
+		}
 		Bal.Run = STOP_GET_WAVE;
 		Bal.FiltroOn = 0;
 		Bal.DataBalOK = 0;
@@ -554,7 +557,9 @@ void GetAmostras(void){
 	}
 	uint32_t p = (Bal.GetSamples * sizeof(adc_type));
 //	SendDataInChunks((uint8_t *)ADCBuffer, p);
-	CDC_TransmitStream(0, (uint8_t *)ADCBuffer, p);
+	if(g_usb_mode == USB_MODE_CDC_MSC){		//em modo HID o CDC nao existe
+		CDC_TransmitStream(0, (uint8_t *)ADCBuffer, p);
+	}
 	Bal.DataOK = 0;
 	Bal.GetSamples = 0;
 	Bal.DataTesteOK = 0;
@@ -576,7 +581,9 @@ void MandaTeste(void){
 	}
 //	CDC_Transmit(0, (uint8_t *)ADCBuffer, (v * sizeof(short)));
 //	SendDataInChunks((uint8_t *)ADCBuffer, (v * sizeof(short)));
-	CDC_TransmitStream(0, (uint8_t *)ADCBuffer, (v * sizeof(short)));
+	if(g_usb_mode == USB_MODE_CDC_MSC){		//em modo HID o CDC nao existe
+		CDC_TransmitStream(0, (uint8_t *)ADCBuffer, (v * sizeof(short)));
+	}
 }
 
 //HBR

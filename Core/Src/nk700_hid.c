@@ -74,22 +74,29 @@ void nk700_usb_device_init(void)
 	 * recebe 128 bytes de FIFO — folgado para os 64 bytes do relatório HID. */
 	USBD_COMPOSITE_Mount_Class();
 
+	/* Nenhuma falha aqui chama Error_Handler(): ele desabilita interrupções e
+	 * entra em laço infinito, o que deixaria a placa morta e só recuperável por
+	 * regravação. Como o modo HID é o caminho novo, qualquer falha dele cai de
+	 * volta para o modo normal, que é o caminho já validado. */
 #if (USBD_USE_HS == 1)
-	if (USBD_Init(&hUsbDevice, &USBD_NK700_Desc, DEVICE_HS) != USBD_OK)
+	if (USBD_Init(&hUsbDevice, &USBD_NK700_Desc, DEVICE_HS) == USBD_OK)
 #else
-	if (USBD_Init(&hUsbDevice, &USBD_NK700_Desc, DEVICE_FS) != USBD_OK)
+	if (USBD_Init(&hUsbDevice, &USBD_NK700_Desc, DEVICE_FS) == USBD_OK)
 #endif
 	{
-		Error_Handler();
+		if (USBD_RegisterClass(&hUsbDevice, &USBD_NK700_HID) == USBD_OK)
+		{
+			if (USBD_Start(&hUsbDevice) == USBD_OK)
+			{
+				return;   /* modo HID no ar */
+			}
+		}
 	}
 
-	if (USBD_RegisterClass(&hUsbDevice, &USBD_NK700_HID) != USBD_OK)
-	{
-		Error_Handler();
-	}
-
-	if (USBD_Start(&hUsbDevice) != USBD_OK)
-	{
-		Error_Handler();
-	}
+	/* Falhou em algum ponto: desfaz o que subiu e volta para CDC+MSC.
+	 * g_usb_mode passa a refletir o modo realmente ativo — é dele que o resto
+	 * do firmware decide para onde mandar a saída. */
+	(void)USBD_DeInit(&hUsbDevice);
+	g_usb_mode = USB_MODE_CDC_MSC;
+	MX_USB_DEVICE_Init();
 }

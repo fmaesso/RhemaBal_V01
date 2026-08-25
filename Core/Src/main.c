@@ -400,9 +400,17 @@ void PeriphCommonClock_Config(void)
 }
 
 /* USER CODE BEGIN 4 */
+
+/* Em modo HID não existe interface CDC: os endpoints do CDC nunca são abertos,
+ * mas dev_state fica CONFIGURED assim mesmo. Sem este teste o printf chamaria
+ * CDC_Transmit() sobre um endpoint fechado (maxpacket == 0), escrevendo lixo
+ * nos registradores do OTG. Em modo HID toda a saída vai para a UART4. */
+#define USB_CDC_DISPONIVEL() \
+	((g_usb_mode == USB_MODE_CDC_MSC) && (hUsbDevice.dev_state == USBD_STATE_CONFIGURED))
+
 #ifdef USB_ONLY
 WRITE_PROTOTYPE{
-	if (hUsbDevice.dev_state == USBD_STATE_CONFIGURED)
+	if (USB_CDC_DISPONIVEL())
 	{
 		if (CDC_Transmit(0, (uint8_t*)ptr, len) != USBD_OK);
 	}else{
@@ -412,7 +420,7 @@ WRITE_PROTOTYPE{
 }
 #else
 PUTCHAR_PROTOTYPE{
-	if (hUsbDevice.dev_state == USBD_STATE_CONFIGURED){
+	if (USB_CDC_DISPONIVEL()){
 		while (CDC_Transmit(0, (uint8_t *)&ch, 1) != USBD_OK);
 	}else{
 		HAL_UART_Transmit(&huart4, (uint8_t *)&ch, 1, 0xFFFF);
