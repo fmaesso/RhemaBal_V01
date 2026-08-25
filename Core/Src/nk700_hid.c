@@ -124,6 +124,11 @@ void nk700_usb_device_init(void)
 /* Abaixo disso o eixo é tratado como parado, para não dividir por ~0 */
 #define NK700_RPM_STOPPED_THRESHOLD    0.5f
 
+/* Timeout defensivo de espera pelo endpoint IN livre em nk700_hid_on_bal_data()
+ * — ver comentário lá. Cobre o pior caso de um frame G em voo (até 1
+ * bInterval, 10 ms) mais folga; nunca trava o laço principal indefinidamente. */
+#define NK700_FULL_FRAME_TX_TIMEOUT_MS 15U
+
 /* Última RPM efetivamente colocada num frame G — é o valor que o campo E
  * do frame completo deve espelhar (§9: "o campo E espelha o último valor de
  * RPM emitido em G"). Fica em uma variável própria deste módulo porque não é
@@ -131,13 +136,6 @@ void nk700_usb_device_init(void)
 static float    s_last_g_rpm = 0.0f;
 static uint32_t s_next_g_tick = 0;
 static uint8_t  s_bal_auto_started = 0;
-
-/* Frame que não coube na janela anterior (endpoint IN ocupado) fica aqui até
- * a próxima chamada de nk700_hid_task() conseguir reenviá-lo. Um frame
- * completo (evento) sempre tem prioridade sobre um frame G (heartbeat
- * periódico): ver nk700_hid_send_full()/nk700_hid_send_g() abaixo. */
-static uint8_t  s_pending_frame[NK700_HID_REPORT_SIZE];
-static uint8_t  s_frame_pending = 0;
 
 /* ---- formatação dos campos (§5) --------------------------------------- */
 
@@ -232,37 +230,26 @@ static void nk700_build_g_frame(uint8_t *frame, float rpm)
 	(void)nk700_append_field((char *)frame, 0, 'G', val);
 }
 
-/* ---- transmissão com retentativa --------------------------------------- */
-
-/* Frame completo: evento, sempre assume a pendência caso o endpoint esteja
- * ocupado — nunca se perde um resultado de medição por causa de um frame G
- * atravessado. */
-static void nk700_hid_send_full(const uint8_t *frame)
-{
-	if (USBD_NK700_HID_SendReport((uint8_t *)frame) != USBD_OK)
-	{
-		memcpy(s_pending_frame, frame, NK700_HID_REPORT_SIZE);
-		s_frame_pending = 1;
-	}
-}
-
-/* Frame G: heartbeat periódico, não tem por que atropelar um frame completo
- * que já esteja esperando vez. */
-static void nk700_hid_send_g(const uint8_t *frame)
-{
-	if (s_frame_pending)
-	{
-		return;
-	}
-	if (USBD_NK700_HID_SendReport((uint8_t *)frame) != USBD_OK)
-	{
-		memcpy(s_pending_frame, frame, NK700_HID_REPORT_SIZE);
-		s_frame_pending = 1;
-	}
-}
-
 /* ---- API pública desta fase --------------------------------------------- */
 
+/*
+ * nk700_hid_task() — chamada do TimerTask() a cada 10 ms.
+ *
+ * Responsabilidade única: o heartbeat G, por tempo. Não manda mais nada.
+ * O frame completo é responsabilidade exclusiva de nk700_hid_on_bal_data(),
+ * chamada a partir do desvio em SendBalDados() — as duas rotinas não
+ * compartilham estado nem fila de transmissão.
+ *
+ * Se o endpoint estiver ocupado no instante do heartbeat (ex.: um frame
+ * completo em voo), este tick de G é simplesmente descartado: o próximo sai
+ * no próximo intervalo agendado. Perder um heartbeat ocasional é inofensivo
+ * — é periódico, e a própria especificação (§8.4) já trata variações de
+ * poucos ms como artefato a ignorar.
+ *
+ * O bootstrap abaixo (auto-start) fica aqui porque não é envio: só ajusta
+ * estado do balanceamento (ExecCmd), então não conflita com a
+ * responsabilidade de heartbeat desta função.
+ */
 void nk700_hid_task(void)
 {
 	if (g_usb_mode != USB_MODE_HID_NK700)
@@ -272,15 +259,6 @@ void nk700_hid_task(void)
 	if (hUsbDevice.dev_state != USBD_STATE_CONFIGURED)
 	{
 		return;
-	}
-
-	/* Reenvia o que ficou pendente antes de considerar qualquer coisa nova */
-	if (s_frame_pending)
-	{
-		if (USBD_NK700_HID_SendReport(s_pending_frame) == USBD_OK)
-		{
-			s_frame_pending = 0;
-		}
 	}
 
 	/* Auto-start: em modo HID nao existe canal de comando (§11.1 — o software
@@ -320,13 +298,22 @@ void nk700_hid_task(void)
 
 		uint8_t frame[NK700_HID_REPORT_SIZE];
 		nk700_build_g_frame(frame, rpm);
-		nk700_hid_send_g(frame);
+		(void)USBD_NK700_HID_SendReport(frame);   /* sem retentativa: e so heartbeat */
 
 		s_last_g_rpm = rpm;
 		s_next_g_tick = uwTick + period_ms;
 	}
 }
 
+/*
+ * nk700_hid_on_bal_data() — chamada do desvio em SendBalDados() quando um
+ * resultado de medicao fica pronto (evento, nao tempo).
+ *
+ * Dona exclusiva da entrega do frame completo: se o endpoint estiver ocupado
+ * (por exemplo um G em voo), espera aqui mesmo, com um teto de tempo curto
+ * ligado a uwTick — nunca um laco infinito. Nao usa nem preenche nenhum
+ * estado compartilhado com nk700_hid_task().
+ */
 void nk700_hid_on_bal_data(uint8_t i)
 {
 	(void)i;
@@ -346,6 +333,13 @@ void nk700_hid_on_bal_data(uint8_t i)
 	                        Bal.AmpliValidoSmt[CANAL2], Bal.FaseValidaSmt[CANAL2],
 	                        s_last_g_rpm);
 
-	nk700_hid_send_full(frame);
+	uint32_t deadline = uwTick + NK700_FULL_FRAME_TX_TIMEOUT_MS;
+	while (USBD_NK700_HID_SendReport(frame) != USBD_OK)
+	{
+		if ((int32_t)(uwTick - deadline) >= 0)
+		{
+			return;   /* desiste: melhor perder um frame do que travar o loop principal */
+		}
+	}
 	PiscaComm();
 }
