@@ -114,14 +114,11 @@ void nk700_usb_device_init(void)
 
 #define NK700_CR                       0x0DU
 
-/* §8.3 — eixo parado: período fixo */
+/* §8.3 — eixo parado: período fixo do heartbeat G0.0 */
 #define NK700_G_STOPPED_PERIOD_MS      2192U
 
-/* §8.2 — eixo girando: a cada N revoluções. Constante ajustável: a
- * especificação só confirmou N=2 a 434 RPM (§11.2). */
-#define NK700_G_REV_DIVISOR            2U
-
-/* Abaixo disso o eixo é tratado como parado, para não dividir por ~0 */
+/* Abaixo disso o eixo é tratado como parado, para decidir se o heartbeat G
+ * deve sair (nk700_hid_task() só manda G quando o eixo está parado). */
 #define NK700_RPM_STOPPED_THRESHOLD    0.5f
 
 /* Timeout defensivo de espera pelo endpoint IN livre em nk700_hid_on_bal_data()
@@ -129,11 +126,6 @@ void nk700_usb_device_init(void)
  * bInterval, 10 ms) mais folga; nunca trava o laço principal indefinidamente. */
 #define NK700_FULL_FRAME_TX_TIMEOUT_MS 15U
 
-/* Última RPM efetivamente colocada num frame G — é o valor que o campo E
- * do frame completo deve espelhar (§9: "o campo E espelha o último valor de
- * RPM emitido em G"). Fica em uma variável própria deste módulo porque não é
- * um dado de cálculo do balanceamento: é estado do protocolo HID. */
-static float    s_last_g_rpm = 0.0f;
 static uint32_t s_next_g_tick = 0;
 static uint8_t  s_bal_auto_started = 0;
 
@@ -220,14 +212,12 @@ static void nk700_build_full_frame(uint8_t *frame,
 	frame[pos++] = (uint8_t)NK700_CR;
 }
 
-/* Frame de tacômetro: G<rpm>, 64 bytes, resto zerado (§4.2) */
-static void nk700_build_g_frame(uint8_t *frame, float rpm)
+/* Frame de tacômetro parado: G0.0, 64 bytes, resto zerado (§4.2, §8.3).
+ * Única forma de frame G que este firmware emite — ver nk700_hid_task(). */
+static void nk700_build_g0_frame(uint8_t *frame)
 {
-	char val[16];
-
 	memset(frame, 0, NK700_HID_REPORT_SIZE);
-	nk700_fmt_rpm(val, rpm);
-	(void)nk700_append_field((char *)frame, 0, 'G', val);
+	(void)nk700_append_field((char *)frame, 0, 'G', "0.0");
 }
 
 /* ---- API pública desta fase --------------------------------------------- */
@@ -235,20 +225,14 @@ static void nk700_build_g_frame(uint8_t *frame, float rpm)
 /*
  * nk700_hid_task() — chamada do TimerTask() a cada 10 ms.
  *
- * Responsabilidade única: o heartbeat G, por tempo. Não manda mais nada.
- * O frame completo é responsabilidade exclusiva de nk700_hid_on_bal_data(),
- * chamada a partir do desvio em SendBalDados() — as duas rotinas não
- * compartilham estado nem fila de transmissão.
+ * Responsabilidade única: iniciar o balanceamento (auto-start) e manter o
+ * heartbeat G0.0 enquanto o eixo estiver parado. Mais nada — com o eixo
+ * girando, esta função não manda absolutamente nada; quem carrega o RPM
+ * nesse caso é o frame completo, por evento, em nk700_hid_on_bal_data().
  *
  * Se o endpoint estiver ocupado no instante do heartbeat (ex.: um frame
  * completo em voo), este tick de G é simplesmente descartado: o próximo sai
- * no próximo intervalo agendado. Perder um heartbeat ocasional é inofensivo
- * — é periódico, e a própria especificação (§8.4) já trata variações de
- * poucos ms como artefato a ignorar.
- *
- * O bootstrap abaixo (auto-start) fica aqui porque não é envio: só ajusta
- * estado do balanceamento (ExecCmd), então não conflita com a
- * responsabilidade de heartbeat desta função.
+ * no próximo intervalo agendado. Perder um heartbeat ocasional é inofensivo.
  */
 void nk700_hid_task(void)
 {
@@ -271,38 +255,27 @@ void nk700_hid_task(void)
 	{
 		s_bal_auto_started = 1;
 		ExecCmd((uint8_t *)"HBT;100");
-		s_next_g_tick = uwTick;   /* primeiro G sai imediatamente */
+		s_next_g_tick = uwTick;   /* primeiro G0.0 sai imediatamente, se ja parado */
 	}
 
-	/* Cadencia do frame G, por tempo (§8.2 eixo girando / §8.3 eixo parado) */
-	if ((int32_t)(uwTick - s_next_g_tick) >= 0)
+	/* Eixo girando: nada a mandar aqui. Nao atualiza s_next_g_tick, entao,
+	 * quando o eixo parar de novo, o primeiro G0.0 sai na proxima checagem
+	 * (sem esperar o periodo inteiro de 2192ms). */
+	if (Bal.RPM.RPMCalc >= NK700_RPM_STOPPED_THRESHOLD)
 	{
-		float rpm = Bal.RPM.RPMCalc;
-		uint32_t period_ms;
-
-		if (rpm < NK700_RPM_STOPPED_THRESHOLD)
-		{
-			rpm = 0.0f;
-			period_ms = NK700_G_STOPPED_PERIOD_MS;
-		}
-		else
-		{
-			/* tempo de 1 revolucao = 60000/RPM ms; de N revolucoes = N vezes isso.
-			 * Com N=2 (NK700_G_REV_DIVISOR) da exatamente 120000/RPM (§8.2). */
-			period_ms = (uint32_t)((60000.0f * NK700_G_REV_DIVISOR) / rpm);
-			if (period_ms < 1U)
-			{
-				period_ms = 1U;
-			}
-		}
-
-		uint8_t frame[NK700_HID_REPORT_SIZE];
-		nk700_build_g_frame(frame, rpm);
-		(void)USBD_NK700_HID_SendReport(frame);   /* sem retentativa: e so heartbeat */
-
-		s_last_g_rpm = rpm;
-		s_next_g_tick = uwTick + period_ms;
+		return;
 	}
+
+	if ((int32_t)(uwTick - s_next_g_tick) < 0)
+	{
+		return;
+	}
+
+	uint8_t frame[NK700_HID_REPORT_SIZE];
+	nk700_build_g0_frame(frame);
+	(void)USBD_NK700_HID_SendReport(frame);   /* sem retentativa: e so heartbeat */
+
+	s_next_g_tick = uwTick + NK700_G_STOPPED_PERIOD_MS;
 }
 
 /*
@@ -310,7 +283,7 @@ void nk700_hid_task(void)
  * resultado de medicao fica pronto (evento, nao tempo).
  *
  * Dona exclusiva da entrega do frame completo: se o endpoint estiver ocupado
- * (por exemplo um G em voo), espera aqui mesmo, com um teto de tempo curto
+ * (por exemplo um G0.0 em voo), espera aqui mesmo, com um teto de tempo curto
  * ligado a uwTick — nunca um laco infinito. Nao usa nem preenche nenhum
  * estado compartilhado com nk700_hid_task().
  */
@@ -325,13 +298,15 @@ void nk700_hid_on_bal_data(uint8_t i)
 
 	/* Le apenas os resultados ja calculados por RunBalanco() — nenhum calculo
 	 * novo, so formatacao e transporte (PLANO_IMPLEMENTACAO_HID.md, regra
-	 * geral do documento). O campo E espelha o ultimo RPM emitido em G, nao
-	 * Bal.RPMMedia (§9). */
+	 * geral do documento). O campo E usa Bal.RPMMedia, a mesma RPM calculada
+	 * junto com a amplitude/fase desta medicao — mesma fonte que o campo
+	 * "HBG:" do protocolo original (Core/Src/balance.c, ramo i==1 de
+	 * SendBalDados()). */
 	uint8_t frame[NK700_HID_REPORT_SIZE];
 	nk700_build_full_frame(frame,
 	                        Bal.AmpliValidoSmt[CANAL1], Bal.FaseValidaSmt[CANAL1],
 	                        Bal.AmpliValidoSmt[CANAL2], Bal.FaseValidaSmt[CANAL2],
-	                        s_last_g_rpm);
+	                        Bal.RPMMedia);
 
 	uint32_t deadline = uwTick + NK700_FULL_FRAME_TX_TIMEOUT_MS;
 	while (USBD_NK700_HID_SendReport(frame) != USBD_OK)

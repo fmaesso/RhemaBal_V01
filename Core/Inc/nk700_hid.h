@@ -56,24 +56,28 @@ void nk700_usb_device_init(void);
  * Chamada a partir de TimerTask() (Core/Src/rhemabal.c), no bloco de 10 ms
  * que já existe. Não faz nada se g_usb_mode != USB_MODE_HID_NK700.
  *
- * Responsabilidades:
+ * Responsabilidade única: iniciar o balanceamento e manter o heartbeat G0.0
+ * enquanto o eixo estiver parado. Nada além disso — com o eixo girando, esta
+ * função não transmite nada; o RPM nesse caso viaja no frame completo, por
+ * evento, em nk700_hid_on_bal_data().
+ *
  *  - Auto-start: na primeira vez que a USB estiver configurada, emula o
  *    recebimento do comando "HBT;100" (chama ExecCmd literalmente), porque
  *    o modo HID não tem canal de comando de onde esse start viria (§11.1:
  *    o software oficial nunca escreve no endpoint OUT).
- *  - Cadência do frame G (tacômetro), por tempo: 2192 ms fixo com o eixo
- *    parado, 120000/RPM ms com o eixo girando (PLANO_EMULACAO_NK700.md §8).
- *  - Reenvio de qualquer frame que não coube na janela anterior (endpoint
- *    IN ocupado).
+ *  - Heartbeat G0.0 a cada 2192 ms fixo, só com o eixo parado
+ *    (PLANO_EMULACAO_NK700.md §8.3). Endpoint ocupado no instante do
+ *    heartbeat → o tick é descartado, sem retentativa.
  */
 void nk700_hid_task(void);
 
 /**
  * Fase 2 — chamada de dentro de SendBalDados() (Core/Src/balance.c) quando
  * g_usb_mode == USB_MODE_HID_NK700, no lugar do envio HBI:/HBG: por
- * printf/CDC. Não recalcula nada: só lê Bal.AmpliValidoSmt[]/FaseValidaSmt[]
- * (já calculados por RunBalanco()) e monta o frame completo A..B..C..D..E..S
- * (§4.1) para o endpoint IN.
+ * printf/CDC. Dona exclusiva do frame completo A..B..C..D..E..S (§4.1): não
+ * recalcula nada, só lê Bal.AmpliValidoSmt[]/FaseValidaSmt[]/RPMMedia (já
+ * calculados por RunBalanco()) e entrega no endpoint IN, esperando por um
+ * teto curto se o endpoint estiver ocupado.
  *
  * @param i  mesmo parâmetro recebido por SendBalDados(); não é usado aqui
  *           porque em modo HID o firmware roda sempre com RodandoModo == 3
