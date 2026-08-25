@@ -78,30 +78,60 @@ boot**.
 
 ---
 
-### Fase 1 — Enumeração USB · ⚠️ `Opus 5`
+### Fase 1 — Enumeração USB · ⚠️ `Opus 5` — ✅ **implementada**
 
-A fase mais delicada. Traz a classe HID ausente e torna os descritores duais.
+A fase mais delicada. Descritores e classe HID de interface única.
 
-1. Trazer `Class/HID_CUSTOM/{Inc,Src}` do pacote AL94.I-CUBE-USBD-COMPOSITE
-   1.0.3 (mesma versão já em uso) e incluir no build.
-2. Ligar `_USBD_USE_HID_CUSTOM` em
-   [AL94.I-CUBE-USBD-COMPOSITE_conf.h](Composite/AL94.I-CUBE-USBD-COMPOSITE_conf.h)
-   e no `.ioc`, para o CubeMX não desfazer na próxima geração.
-3. Substituir o report descriptor padrão da classe pelos **36 bytes exatos** da §3.
-4. Tornar duais em [usbd_desc.c](Middlewares/Third_Party/AL94_USB_Composite/COMPOSITE/App/usbd_desc.c):
-   VID/PID, `bcdUSB`, `bDeviceClass`, strings `Teknikao` / `Balanceador NK700`,
-   e `iSerialNumber = 0` no modo HID.
-5. Selecionar o conjunto de interfaces conforme o modo (ver §2).
-6. Endpoints `0x81` IN e `0x01` OUT, Interrupt, 64 bytes, `bInterval 0x0A`.
-   O OUT precisa **existir** mas o firmware não lê nada dele (§11.1).
+> **Desvio de arquitetura em relação ao plano original.** A versão inicial deste
+> plano previa trazer `Class/HID_CUSTOM` do pacote AL94 e ligar
+> `_USBD_USE_HID_CUSTOM`. Durante a implementação isso se mostrou a rota errada
+> para clone estrito, por três motivos:
+>
+> 1. O composite do AL94 monta o conjunto de interfaces em **tempo de
+>    compilação**. Ligar a flag daria CDC+MSC+HID — três interfaces e
+>    `bDeviceClass 0xEF` — que é exatamente o oposto do clone.
+> 2. A classe HID_CUSTOM do AL94 é cabeada para relatórios de **2 bytes**
+>    (`CUSTOM_HID_EPIN_SIZE 0x02`, report descriptor de 33 bytes). O NK700 usa 64
+>    bytes e 36. Seria reescrita, não reuso.
+> 3. `usb_device.c` e `usbd_desc.c` são **somente-leitura**, gerenciados pelo
+>    pack e regerados pelo CubeMX. Editá-los seria perdido na próxima geração.
+>
+> **Rota adotada:** classe HID autônoma própria, com conjunto próprio de
+> descritores de dispositivo, registrada **no lugar** do composite quando
+> `MODE_PIN` está em baixo. Resultado: **zero modificação em código gerado ou de
+> terceiros**. Todo o modo HID vive em `Core/`.
+
+Implementado:
+
+1. `Core/Inc/usbd_nk700_hid.h` + `Core/Src/usbd_nk700_hid.c` — classe
+   `USBD_ClassTypeDef` autônoma e descritores `USBD_NK700_Desc`.
+2. Report descriptor com os **36 bytes exatos** da §3, travado por
+   `_Static_assert`.
+3. Configuration descriptor de 41 bytes: `bNumInterfaces = 1`,
+   `bDeviceClass = 0x00`, `bmAttributes 0x80`, `bMaxPower 0x32` (100 mA).
+4. Device descriptor: VID `0x04D8`, PID `0xF1A5`, `bcdUSB 0x0110`,
+   `iSerialNumber = 0`, strings `Teknikao` / `Balanceador NK700`.
+5. Endpoints `0x81` IN e `0x01` OUT, Interrupt, 64 bytes, `bInterval 0x0A`.
+   O OUT é aberto e mantido armado, mas o conteúdo é descartado (§11.1).
+6. `nk700_usb_device_init()` em `Core/Src/nk700_hid.c` faz o desvio: modo padrão
+   delega para `MX_USB_DEVICE_Init()` intocado; modo HID monta a pilha à mão.
+
+**Detalhe que não é óbvio:** `USBD_COMPOSITE_Mount_Class()` continua sendo
+chamada mesmo no modo HID. Não é para registrar o composite — é porque é ela
+quem atribui os números de endpoint que `USBD_LL_Init()` usa para dimensionar as
+FIFOs de transmissão. Sem a chamada, essas variáveis ficariam em zero e o
+dimensionamento sobrescreveria a FIFO do EP0. Efeito colateral aproveitado: o
+EP1 IN, que o MSC receberia, ganha 128 bytes de FIFO — folgado para os 64 bytes
+do relatório HID.
 
 **Aceite:** com `MODE_PIN` em baixo, o `diagnostico.py` lista `04D8:F1A5`,
 `Balanceador NK700`, usage `FF00:0001`, e o report descriptor lido bate byte a
 byte com a §3. Com `MODE_PIN` em alto, a enumeração atual não muda em nada.
 
-> **Risco.** Se a classe HID_CUSTOM do AL94 divergir do esperado, ou se o
-> `USBD_MAX_NUM_INTERFACES` / alocação de FIFO precisar de ajuste, esta fase pode
-> exigir depuração de baixo nível com captura USB. É por isso que ela é `Opus 5`.
+**Status:** compila limpo com `-Wall`; **validação em hardware pendente.**
+
+**Campos ainda não verificados (§11.5), ajustáveis se o software recusar:**
+`bcdDevice` = `0x0100`, `bcdHID` = `0x0111`, `bCountryCode` = `0x00`.
 
 ---
 

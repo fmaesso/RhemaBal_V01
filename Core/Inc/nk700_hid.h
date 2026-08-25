@@ -39,6 +39,17 @@ extern usb_mode_t g_usb_mode;
  */
 void nk700_hid_init(void);
 
+/**
+ * Inicializa a pilha USB conforme o modo lido por nk700_hid_init():
+ *
+ *  - USB_MODE_CDC_MSC   → delega para MX_USB_DEVICE_Init() (composite intocado)
+ *  - USB_MODE_HID_NK700 → registra a classe HID autônoma, interface única
+ *
+ * Substitui a chamada direta a MX_USB_DEVICE_Init() em main.c. Existe para que
+ * nenhum arquivo gerado pelo CubeMX precise ser modificado.
+ */
+void nk700_usb_device_init(void);
+
 #ifdef __cplusplus
 }
 #endif

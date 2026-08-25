@@ -268,7 +268,9 @@ int main(void)
   nk700_hid_init();
 
   MX_USB_OTG_HS_PCD_Init();
-  MX_USB_DEVICE_Init();
+  /* Fase 1: monta a pilha USB conforme o modo — composite CDC+MSC no modo
+   * padrão, ou HID de interface única no modo NK700 */
+  nk700_usb_device_init();
 //  NVIC_SetPriority(OTG_HS_IRQn, 3);
   StartStopBal(0);
   NVIC_SetPriority(OTG_HS_IRQn, 6);

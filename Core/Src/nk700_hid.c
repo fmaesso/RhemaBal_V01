@@ -11,6 +11,13 @@
 #include "nk700_hid.h"
 #include "gpio.h"
 
+#include "usb_device.h"
+#include "usbd_core.h"
+#include "usbd_composite.h"
+#include "usbd_nk700_hid.h"
+
+extern USBD_HandleTypeDef hUsbDevice;
+
 /* Variável global de modo */
 usb_mode_t g_usb_mode = USB_MODE_CDC_MSC;
 
@@ -38,5 +45,51 @@ void nk700_hid_init(void)
 	{
 		/* Pino em baixo → modo HID NK700 */
 		g_usb_mode = USB_MODE_HID_NK700;
+	}
+}
+
+/**
+ * Inicializa a pilha USB conforme o modo.
+ *
+ * No modo padrão apenas delega para MX_USB_DEVICE_Init(), que segue exatamente
+ * como o CubeMX gerou. No modo HID monta a pilha à mão, registrando a classe
+ * autônoma em vez do composite — é assim que a enumeração acaba com uma única
+ * interface, como manda o clone estrito.
+ */
+void nk700_usb_device_init(void)
+{
+	if (g_usb_mode != USB_MODE_HID_NK700)
+	{
+		MX_USB_DEVICE_Init();
+		return;
+	}
+
+	/* USBD_COMPOSITE_Mount_Class() precisa rodar mesmo sem o composite ser
+	 * registrado: é ela quem atribui os números de endpoint que
+	 * USBD_LL_Init() usa para dimensionar as FIFOs de transmissão. Sem essa
+	 * chamada as variáveis ficariam em zero e o dimensionamento sobrescreveria
+	 * a FIFO do EP0. Os descritores que ela monta são simplesmente ignorados.
+	 *
+	 * Efeito colateral aproveitado: o EP1 IN (0x81), que o MSC receberia,
+	 * recebe 128 bytes de FIFO — folgado para os 64 bytes do relatório HID. */
+	USBD_COMPOSITE_Mount_Class();
+
+#if (USBD_USE_HS == 1)
+	if (USBD_Init(&hUsbDevice, &USBD_NK700_Desc, DEVICE_HS) != USBD_OK)
+#else
+	if (USBD_Init(&hUsbDevice, &USBD_NK700_Desc, DEVICE_FS) != USBD_OK)
+#endif
+	{
+		Error_Handler();
+	}
+
+	if (USBD_RegisterClass(&hUsbDevice, &USBD_NK700_HID) != USBD_OK)
+	{
+		Error_Handler();
+	}
+
+	if (USBD_Start(&hUsbDevice) != USBD_OK)
+	{
+		Error_Handler();
 	}
 }
