@@ -28,19 +28,6 @@
 #define NK700_BCD_HID               0x0100U
 #define NK700_COUNTRY_CODE          0x00U
 
-/* O aparelho original DECLARA wDescriptorLength = 0x0020 (32) no HID
- * descriptor, mesmo o Report Descriptor real tendo 36 bytes (§3) — é uma
- * inconsistência do firmware original, não um erro de leitura: confirmada
- * duas vezes por captura independente (Device Tree Viewer). É esse campo
- * declarado que o driver HID do Windows usa para decidir quantos bytes pedir
- * no GET_DESCRIPTOR(REPORT) durante a enumeração — por isso replicamos o
- * valor declarado (32), não o tamanho real do buffer (36). O handler abaixo
- * já limita a resposta a MIN(NK700_HID_REPORT_DESC_SIZE, req->wLength), então
- * uma leitura padrão do Windows (wLength=32) recebe exatamente 32 bytes, e
- * uma leitura bruta com wLength maior ainda recebe os 36 bytes completos —
- * replicando o mesmo comportamento observado no aparelho original. */
-#define NK700_HID_DECLARED_REPORT_LEN 0x0020U
-
 /* Handle estático: evita malloc no caminho de enumeração */
 static USBD_NK700_HID_HandleTypeDef NK700_HID_Handle;
 
@@ -61,19 +48,23 @@ static uint8_t *USBD_NK700_HID_GetOtherSpeedCfgDesc(uint16_t *length);
 static uint8_t *USBD_NK700_HID_GetDeviceQualifierDesc(uint16_t *length);
 
 /* ---------------------------------------------------------------------------
- * Report descriptor — 36 bytes, byte a byte conforme §3
+ * Report descriptor — 32 bytes, confirmado por leitura direta do aparelho
+ * original em 25/08/2026 (ferramenta "LEITURA DE DESCRITORES USB", que decodifica
+ * o Extras do HID descriptor E mostra o Report Descriptor bruto, os dois batendo
+ * entre si e com o wDescriptorLength declarado). Substitui os 36 bytes do §3 do
+ * PLANO_EMULACAO_NK700.md, que vieram de uma captura hidapi contaminada — a
+ * diferença não é só de tamanho, é de estrutura:
  *
  * 06 00 FF  Usage Page (Vendor-Defined 0xFF00)
- * 09 01     Usage (0x01)
+ * 09 01     Usage (0x01)                 — único, não Usage Min/Max 1-8
  * A1 01     Collection (Application)
- * 19 01     Usage Minimum (1)
- * 29 08     Usage Maximum (8)
- * 15 80     Logical Minimum (-128)
- * 25 7F     Logical Maximum (127)
+ * 09 01     Usage (0x01)
+ * 15 00     Logical Minimum (0)          — sem sinal, não -128
+ * 25 FF     Logical Maximum (255)        — não 127
  * 75 08     Report Size (8)
  * 95 40     Report Count (64)
- * 81 02     Input (Data, Var, Abs)
- * 19 01 ... 91 02   idem para Output
+ * 81 00     Input (Data, Array, Abs)     — Array, não Variable
+ * 09 02 ... 91 00   idem para Output (Usage 0x02, Array)
  * C0        End Collection
  * ------------------------------------------------------------------------- */
 __ALIGN_BEGIN static uint8_t NK700_HID_ReportDesc[NK700_HID_REPORT_DESC_SIZE] __ALIGN_END =
@@ -81,20 +72,18 @@ __ALIGN_BEGIN static uint8_t NK700_HID_ReportDesc[NK700_HID_REPORT_DESC_SIZE] __
 	0x06, 0x00, 0xFF,
 	0x09, 0x01,
 	0xA1, 0x01,
-	0x19, 0x01,
-	0x29, 0x08,
-	0x15, 0x80,
-	0x25, 0x7F,
+	0x09, 0x01,
+	0x15, 0x00,
+	0x25, 0xFF,
 	0x75, 0x08,
 	0x95, 0x40,
-	0x81, 0x02,
-	0x19, 0x01,
-	0x29, 0x08,
-	0x15, 0x80,
-	0x25, 0x7F,
+	0x81, 0x00,
+	0x09, 0x02,
+	0x15, 0x00,
+	0x25, 0xFF,
 	0x75, 0x08,
 	0x95, 0x40,
-	0x91, 0x02,
+	0x91, 0x00,
 	0xC0
 };
 
@@ -132,9 +121,9 @@ __ALIGN_BEGIN static uint8_t NK700_HID_CfgDesc[NK700_HID_CONFIG_DESC_SIZ] __ALIG
 	HIBYTE(NK700_BCD_HID),
 	NK700_COUNTRY_CODE,                 /* bCountryCode */
 	0x01,                               /* bNumDescriptors */
-	NK700_HID_REPORT_DESC_TYPE,             /* bDescriptorType — 0x22 */
-	LOBYTE(NK700_HID_DECLARED_REPORT_LEN),  /* wDescriptorLength — 32 declarado, ver comentário acima */
-	HIBYTE(NK700_HID_DECLARED_REPORT_LEN),
+	NK700_HID_REPORT_DESC_TYPE,         /* bDescriptorType — 0x22 */
+	LOBYTE(NK700_HID_REPORT_DESC_SIZE), /* wDescriptorLength — 32, confirmado (ver acima) */
+	HIBYTE(NK700_HID_REPORT_DESC_SIZE),
 
 	/* Endpoint IN (§2) */
 	0x07,                               /* bLength */
@@ -164,8 +153,8 @@ __ALIGN_BEGIN static uint8_t NK700_HID_CfgDesc[NK700_HID_CONFIG_DESC_SIZ] __ALIG
 /* O clone só é fiel se estes tamanhos não mudarem: 36 bytes de report
  * descriptor (§3) e 41 de configuration descriptor. Travados aqui para que
  * qualquer edição futura quebre a compilação em vez da enumeração. */
-_Static_assert(sizeof(NK700_HID_ReportDesc) == 36,
-               "Report descriptor deve ter 36 bytes (PLANO_EMULACAO_NK700.md §3)");
+_Static_assert(sizeof(NK700_HID_ReportDesc) == 32,
+               "Report descriptor deve ter 32 bytes (confirmado 25/08/2026, substitui §3)");
 _Static_assert(sizeof(NK700_HID_CfgDesc) == 41,
                "Configuration descriptor deve ter 41 bytes (9+9+9+7+7)");
 

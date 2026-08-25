@@ -38,7 +38,10 @@ extern "C" {
 /* Descritores */
 #define NK700_HID_CONFIG_DESC_SIZ       41U
 #define NK700_HID_DESC_SIZ              9U
-#define NK700_HID_REPORT_DESC_SIZE      36U   /* §3: 36 bytes exatos */
+#define NK700_HID_REPORT_DESC_SIZE      32U   /* confirmado por leitura direta do
+                                                  aparelho original em 25/08/2026 —
+                                                  substitui os 36 bytes do §3, que
+                                                  vieram de uma captura contaminada */
 
 /* Requisições HID */
 #define NK700_HID_DESCRIPTOR_TYPE       0x21U
