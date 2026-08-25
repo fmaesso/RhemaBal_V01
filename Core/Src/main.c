@@ -35,6 +35,7 @@
 #include "usb_otg.h"
 #include "usb_device.h"
 #include "usbd_cdc_acm_if.h"
+#include "nk700_hid.h"
 #include "utils.h"
 #include "rhemabal.h"
 #include "user_diskio.h"
@@ -262,6 +263,10 @@ int main(void)
   Tmp75_Init();
 
   HAL_ADCEx_Calibration_Start(&hadc1, ADC_CALIB_OFFSET, ADC_SINGLE_ENDED);
+
+  /* Fase 0: Ler MODE_PIN e decidir modo USB antes da enumeração */
+  nk700_hid_init();
+
   MX_USB_OTG_HS_PCD_Init();
   MX_USB_DEVICE_Init();
 //  NVIC_SetPriority(OTG_HS_IRQn, 3);
