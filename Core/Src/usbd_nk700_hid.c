@@ -22,11 +22,24 @@
 #define NK700_VID                   0x04D8U   /* Microchip Technology */
 #define NK700_PID                   0xF1A5U
 
-/* Campos não capturados na engenharia reversa (§11.5) — ajustáveis se o
- * software oficial se mostrar exigente. */
+/* Confirmados por leitura direta do descritor do aparelho original (Device
+ * Tree Viewer) em 25/08/2026 — não são mais chute do §11.5. */
 #define NK700_BCD_DEVICE            0x0100U
-#define NK700_BCD_HID               0x0111U
+#define NK700_BCD_HID               0x0100U
 #define NK700_COUNTRY_CODE          0x00U
+
+/* O aparelho original DECLARA wDescriptorLength = 0x0020 (32) no HID
+ * descriptor, mesmo o Report Descriptor real tendo 36 bytes (§3) — é uma
+ * inconsistência do firmware original, não um erro de leitura: confirmada
+ * duas vezes por captura independente (Device Tree Viewer). É esse campo
+ * declarado que o driver HID do Windows usa para decidir quantos bytes pedir
+ * no GET_DESCRIPTOR(REPORT) durante a enumeração — por isso replicamos o
+ * valor declarado (32), não o tamanho real do buffer (36). O handler abaixo
+ * já limita a resposta a MIN(NK700_HID_REPORT_DESC_SIZE, req->wLength), então
+ * uma leitura padrão do Windows (wLength=32) recebe exatamente 32 bytes, e
+ * uma leitura bruta com wLength maior ainda recebe os 36 bytes completos —
+ * replicando o mesmo comportamento observado no aparelho original. */
+#define NK700_HID_DECLARED_REPORT_LEN 0x0020U
 
 /* Handle estático: evita malloc no caminho de enumeração */
 static USBD_NK700_HID_HandleTypeDef NK700_HID_Handle;
@@ -119,9 +132,9 @@ __ALIGN_BEGIN static uint8_t NK700_HID_CfgDesc[NK700_HID_CONFIG_DESC_SIZ] __ALIG
 	HIBYTE(NK700_BCD_HID),
 	NK700_COUNTRY_CODE,                 /* bCountryCode */
 	0x01,                               /* bNumDescriptors */
-	NK700_HID_REPORT_DESC_TYPE,         /* bDescriptorType — 0x22 */
-	LOBYTE(NK700_HID_REPORT_DESC_SIZE), /* wDescriptorLength — 36 (§3) */
-	HIBYTE(NK700_HID_REPORT_DESC_SIZE),
+	NK700_HID_REPORT_DESC_TYPE,             /* bDescriptorType — 0x22 */
+	LOBYTE(NK700_HID_DECLARED_REPORT_LEN),  /* wDescriptorLength — 32 declarado, ver comentário acima */
+	HIBYTE(NK700_HID_DECLARED_REPORT_LEN),
 
 	/* Endpoint IN (§2) */
 	0x07,                               /* bLength */
