@@ -1,0 +1,38 @@
+# Build directories
+/Debug/
+/Release/
+/build/
+*.o
+*.a
+*.elf
+*.hex
+*.bin
+
+# IDE - STMCubeIDE / Eclipse
+.project
+.cproject
+.pydevproject
+.settings/
+.metadata/
+local.properties
+*.launch
+
+# IDE - VS Code
+.vscode/
+*.code-workspace
+
+# STM32CubeMX
+.mxproject
+*.ioc.bak
+
+# Compiler
+*.d
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Python cache
+__pycache__/
+*.py[cod]
+*$py.class
