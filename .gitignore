@@ -21,8 +21,7 @@ local.properties
 .vscode/
 *.code-workspace
 
-# STM32CubeMX
-.mxproject
+# STM32CubeMX - KEEP .ioc and .mxproject files (essential for project configuration)
 *.ioc.bak
 
 # Compiler
