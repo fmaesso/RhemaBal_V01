@@ -56,18 +56,23 @@ void nk700_usb_device_init(void);
  * Chamada a partir de TimerTask() (Core/Src/rhemabal.c), no bloco de 10 ms
  * que já existe. Não faz nada se g_usb_mode != USB_MODE_HID_NK700.
  *
- * Responsabilidade única: iniciar o balanceamento e manter o heartbeat G0.0
- * enquanto o eixo estiver parado. Nada além disso — com o eixo girando, esta
- * função não transmite nada; o RPM nesse caso viaja no frame completo, por
- * evento, em nk700_hid_on_bal_data().
+ * Responsabilidade: iniciar o balanceamento e manter o heartbeat G — G0.0
+ * fixo com o eixo parado (§8.3), G<rpm> por revolução com o eixo girando
+ * (§8.2). O frame completo continua responsabilidade exclusiva de
+ * nk700_hid_on_bal_data(), por evento; as duas funções não compartilham
+ * estado.
  *
  *  - Auto-start: na primeira vez que a USB estiver configurada, emula o
  *    recebimento do comando "HBT;100" (chama ExecCmd literalmente), porque
  *    o modo HID não tem canal de comando de onde esse start viria (§11.1:
  *    o software oficial nunca escreve no endpoint OUT).
- *  - Heartbeat G0.0 a cada 2192 ms fixo, só com o eixo parado
- *    (PLANO_EMULACAO_NK700.md §8.3). Endpoint ocupado no instante do
- *    heartbeat → o tick é descartado, sem retentativa.
+ *  - Heartbeat G contínuo (parado ou girando): fecha a janela de silêncio
+ *    entre "eixo começou a girar" e "primeiro frame completo pronto" —
+ *    confirmado por log real (26/08/2026): o aparelho original nunca fica
+ *    mais de ~1 s mudo, e um clone que fica mudo por vários segundos nessa
+ *    janela faz o software oficial soltar um aviso genérico de inatividade.
+ *    Endpoint ocupado no instante do heartbeat → o tick é descartado, sem
+ *    retentativa.
  */
 void nk700_hid_task(void);
 

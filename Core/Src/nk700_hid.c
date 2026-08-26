@@ -117,8 +117,13 @@ void nk700_usb_device_init(void)
 /* §8.3 — eixo parado: período fixo do heartbeat G0.0 */
 #define NK700_G_STOPPED_PERIOD_MS      2192U
 
-/* Abaixo disso o eixo é tratado como parado, para decidir se o heartbeat G
- * deve sair (nk700_hid_task() só manda G quando o eixo está parado). */
+/* §8.2 — eixo girando (mas frame completo ainda não ficou pronto): a cada N
+ * revoluções. Constante ajustável: a especificação só confirmou N=2 a 434
+ * RPM (§11.2). Ver nota de reintrodução em nk700_hid_task(). */
+#define NK700_G_REV_DIVISOR            2U
+
+/* Abaixo disso o eixo é tratado como parado, para decidir qual cadência de
+ * heartbeat G usar. */
 #define NK700_RPM_STOPPED_THRESHOLD    0.5f
 
 /* Timeout defensivo de espera pelo endpoint IN livre em nk700_hid_on_bal_data()
@@ -212,12 +217,14 @@ static void nk700_build_full_frame(uint8_t *frame,
 	frame[pos++] = (uint8_t)NK700_CR;
 }
 
-/* Frame de tacômetro parado: G0.0, 64 bytes, resto zerado (§4.2, §8.3).
- * Única forma de frame G que este firmware emite — ver nk700_hid_task(). */
-static void nk700_build_g0_frame(uint8_t *frame)
+/* Frame de tacômetro: G<rpm>, 64 bytes, resto zerado (§4.2) */
+static void nk700_build_g_frame(uint8_t *frame, float rpm)
 {
+	char val[16];
+
 	memset(frame, 0, NK700_HID_REPORT_SIZE);
-	(void)nk700_append_field((char *)frame, 0, 'G', "0.0");
+	nk700_fmt_rpm(val, rpm);
+	(void)nk700_append_field((char *)frame, 0, 'G', val);
 }
 
 /* ---- API pública desta fase --------------------------------------------- */
@@ -225,10 +232,20 @@ static void nk700_build_g0_frame(uint8_t *frame)
 /*
  * nk700_hid_task() — chamada do TimerTask() a cada 10 ms.
  *
- * Responsabilidade única: iniciar o balanceamento (auto-start) e manter o
- * heartbeat G0.0 enquanto o eixo estiver parado. Mais nada — com o eixo
- * girando, esta função não manda absolutamente nada; quem carrega o RPM
- * nesse caso é o frame completo, por evento, em nk700_hid_on_bal_data().
+ * Responsabilidade: iniciar o balanceamento (auto-start) e manter o
+ * heartbeat G — G0.0 fixo com o eixo parado (§8.3), G<rpm> por revolução
+ * enquanto o eixo gira e o frame completo ainda não ficou pronto (§8.2).
+ * O frame completo continua 100% responsabilidade de nk700_hid_on_bal_data(),
+ * por evento — as duas funções não compartilham estado.
+ *
+ * Reintroduzido em 26/08/2026: a versão anterior só mandava G0.0 parado e
+ * ficava muda com o eixo girando. Log real comparado a um log do nosso
+ * clone mostrou a diferença: o aparelho original nunca fica mais de ~1s em
+ * silêncio (G acompanha a rampa de aceleração até o primeiro frame
+ * completo), enquanto o nosso ficava ~7s mudo — o "verifique o número de
+ * série" do software oficial soa como um aviso genérico de inatividade, não
+ * uma checagem literal de descritor. G contínuo fecha essa janela de
+ * silêncio, igual ao aparelho original.
  *
  * Se o endpoint estiver ocupado no instante do heartbeat (ex.: um frame
  * completo em voo), este tick de G é simplesmente descartado: o próximo sai
@@ -255,15 +272,7 @@ void nk700_hid_task(void)
 	{
 		s_bal_auto_started = 1;
 		ExecCmd((uint8_t *)"HBT;100");
-		s_next_g_tick = uwTick;   /* primeiro G0.0 sai imediatamente, se ja parado */
-	}
-
-	/* Eixo girando: nada a mandar aqui. Nao atualiza s_next_g_tick, entao,
-	 * quando o eixo parar de novo, o primeiro G0.0 sai na proxima checagem
-	 * (sem esperar o periodo inteiro de 2192ms). */
-	if (Bal.RPM.RPMCalc >= NK700_RPM_STOPPED_THRESHOLD)
-	{
-		return;
+		s_next_g_tick = uwTick;   /* primeiro G sai imediatamente */
 	}
 
 	if ((int32_t)(uwTick - s_next_g_tick) < 0)
@@ -271,11 +280,30 @@ void nk700_hid_task(void)
 		return;
 	}
 
+	float rpm = Bal.RPM.RPMCalc;
+	uint32_t period_ms;
+
+	if (rpm < NK700_RPM_STOPPED_THRESHOLD)
+	{
+		rpm = 0.0f;
+		period_ms = NK700_G_STOPPED_PERIOD_MS;
+	}
+	else
+	{
+		/* tempo de 1 revolucao = 60000/RPM ms; de N revolucoes = N vezes isso.
+		 * Com N=2 (NK700_G_REV_DIVISOR) da exatamente 120000/RPM (§8.2). */
+		period_ms = (uint32_t)((60000.0f * NK700_G_REV_DIVISOR) / rpm);
+		if (period_ms < 1U)
+		{
+			period_ms = 1U;
+		}
+	}
+
 	uint8_t frame[NK700_HID_REPORT_SIZE];
-	nk700_build_g0_frame(frame);
+	nk700_build_g_frame(frame, rpm);
 	(void)USBD_NK700_HID_SendReport(frame);   /* sem retentativa: e so heartbeat */
 
-	s_next_g_tick = uwTick + NK700_G_STOPPED_PERIOD_MS;
+	s_next_g_tick = uwTick + period_ms;
 }
 
 /*
