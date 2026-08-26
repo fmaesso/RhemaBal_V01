@@ -117,11 +117,6 @@ void nk700_usb_device_init(void)
 /* §8.3 — eixo parado: período fixo do heartbeat G0.0 */
 #define NK700_G_STOPPED_PERIOD_MS      2192U
 
-/* §8.2 — eixo girando (mas frame completo ainda não ficou pronto): a cada N
- * revoluções. Constante ajustável: a especificação só confirmou N=2 a 434
- * RPM (§11.2). Ver nota de reintrodução em nk700_hid_task(). */
-#define NK700_G_REV_DIVISOR            2U
-
 /* Abaixo disso o eixo é tratado como parado, para decidir qual cadência de
  * heartbeat G usar. */
 #define NK700_RPM_STOPPED_THRESHOLD    0.5f
@@ -133,6 +128,11 @@ void nk700_usb_device_init(void)
 
 static uint32_t s_next_g_tick = 0;
 static uint8_t  s_bal_auto_started = 0;
+
+/* Último valor de RPM efetivamente colocado num frame G. Sentinela negativa
+ * força o primeiro G girando a sair mesmo que, por coincidência, o primeiro
+ * RPMCalc lido seja 0 (não deveria acontecer, mas não custa ser explícito). */
+static float    s_last_g_rpm = -1.0f;
 
 /* ---- formatação dos campos (§5) --------------------------------------- */
 
@@ -233,23 +233,26 @@ static void nk700_build_g_frame(uint8_t *frame, float rpm)
  * nk700_hid_task() — chamada do TimerTask() a cada 10 ms.
  *
  * Responsabilidade: iniciar o balanceamento (auto-start) e manter o
- * heartbeat G — G0.0 fixo com o eixo parado (§8.3), G<rpm> por revolução
- * enquanto o eixo gira e o frame completo ainda não ficou pronto (§8.2).
- * O frame completo continua 100% responsabilidade de nk700_hid_on_bal_data(),
- * por evento — as duas funções não compartilham estado.
+ * heartbeat G — G0.0 periódico fixo com o eixo parado (§8.3), G<rpm> só
+ * quando o valor calculado mudar de fato enquanto o eixo gira e o frame
+ * completo ainda não ficou pronto (§8.2, ver nota abaixo). O frame completo
+ * continua 100% responsabilidade de nk700_hid_on_bal_data(), por evento —
+ * as duas funções não compartilham estado.
  *
- * Reintroduzido em 26/08/2026: a versão anterior só mandava G0.0 parado e
- * ficava muda com o eixo girando. Log real comparado a um log do nosso
- * clone mostrou a diferença: o aparelho original nunca fica mais de ~1s em
- * silêncio (G acompanha a rampa de aceleração até o primeiro frame
- * completo), enquanto o nosso ficava ~7s mudo — o "verifique o número de
- * série" do software oficial soa como um aviso genérico de inatividade, não
- * uma checagem literal de descritor. G contínuo fecha essa janela de
- * silêncio, igual ao aparelho original.
+ * Reintroduzido em 26/08/2026 (só G0.0 parado, mudo girando; log real
+ * mostrou até 7s de silêncio contra ~1s do aparelho original — provável
+ * causa do aviso "verifique o número de série", que soa como watchdog de
+ * inatividade genérico, não checagem literal de descritor). Ajustado no
+ * mesmo dia: a primeira versão reintroduzida mandava G a cada 120000/RPM
+ * ms, mas Bal.RPM.RPMCalc só é recalculado 1x/s — isso repetia o mesmo
+ * valor 3-4 vezes seguidas, o que o aparelho original nunca faz (log real
+ * comparado confirma: cada G girando tem valor diferente do anterior).
+ * Trocado para "manda só quando mudar", que fecha a mesma janela de
+ * silêncio sem repetir valor.
  *
  * Se o endpoint estiver ocupado no instante do heartbeat (ex.: um frame
- * completo em voo), este tick de G é simplesmente descartado: o próximo sai
- * no próximo intervalo agendado. Perder um heartbeat ocasional é inofensivo.
+ * completo em voo), este tick de G é simplesmente descartado — não há
+ * retentativa, é só heartbeat.
  */
 void nk700_hid_task(void)
 {
@@ -275,35 +278,44 @@ void nk700_hid_task(void)
 		s_next_g_tick = uwTick;   /* primeiro G sai imediatamente */
 	}
 
-	if ((int32_t)(uwTick - s_next_g_tick) < 0)
-	{
-		return;
-	}
-
 	float rpm = Bal.RPM.RPMCalc;
-	uint32_t period_ms;
 
 	if (rpm < NK700_RPM_STOPPED_THRESHOLD)
 	{
-		rpm = 0.0f;
-		period_ms = NK700_G_STOPPED_PERIOD_MS;
-	}
-	else
-	{
-		/* tempo de 1 revolucao = 60000/RPM ms; de N revolucoes = N vezes isso.
-		 * Com N=2 (NK700_G_REV_DIVISOR) da exatamente 120000/RPM (§8.2). */
-		period_ms = (uint32_t)((60000.0f * NK700_G_REV_DIVISOR) / rpm);
-		if (period_ms < 1U)
+		/* PARADO (§8.3): heartbeat periodico de verdade — repete G0.0 por
+		 * definicao, a cada NK700_G_STOPPED_PERIOD_MS. */
+		if ((int32_t)(uwTick - s_next_g_tick) < 0)
 		{
-			period_ms = 1U;
+			return;
 		}
+
+		uint8_t frame[NK700_HID_REPORT_SIZE];
+		nk700_build_g_frame(frame, 0.0f);
+		(void)USBD_NK700_HID_SendReport(frame);   /* sem retentativa: e so heartbeat */
+
+		s_last_g_rpm = 0.0f;
+		s_next_g_tick = uwTick + NK700_G_STOPPED_PERIOD_MS;
+		return;
 	}
 
-	uint8_t frame[NK700_HID_REPORT_SIZE];
-	nk700_build_g_frame(frame, rpm);
-	(void)USBD_NK700_HID_SendReport(frame);   /* sem retentativa: e so heartbeat */
+	/* GIRANDO (§8.2): manda so quando o valor mudar de fato, nao por tempo
+	 * fixo. Bal.RPM.RPMCalc so e recalculado 1x/s (CalcRPM(), chamada so no
+	 * bloco BitTempo1s de TimerTask() — nao e algo que este arquivo altera).
+	 * Repetir aqui numa cadencia mais rapida (ex.: 120000/RPM ~300ms a 400
+	 * RPM) so mandaria o MESMO numero 3-4 vezes ate o proximo recalculo —
+	 * exatamente o que um log real comparado (26/08/2026) mostrou: o
+	 * aparelho original nunca repete o mesmo valor de G duas vezes seguidas
+	 * girando. Nao atualiza s_next_g_tick aqui: assim, quando o eixo parar
+	 * de novo, o primeiro G0.0 sai imediatamente (§9: "PARADO -> imediata"),
+	 * sem esperar o periodo inteiro. */
+	if (rpm != s_last_g_rpm)
+	{
+		uint8_t frame[NK700_HID_REPORT_SIZE];
+		nk700_build_g_frame(frame, rpm);
+		(void)USBD_NK700_HID_SendReport(frame);   /* sem retentativa: e so heartbeat */
 
-	s_next_g_tick = uwTick + period_ms;
+		s_last_g_rpm = rpm;
+	}
 }
 
 /*

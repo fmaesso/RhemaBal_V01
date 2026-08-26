@@ -57,10 +57,10 @@ void nk700_usb_device_init(void);
  * que já existe. Não faz nada se g_usb_mode != USB_MODE_HID_NK700.
  *
  * Responsabilidade: iniciar o balanceamento e manter o heartbeat G — G0.0
- * fixo com o eixo parado (§8.3), G<rpm> por revolução com o eixo girando
- * (§8.2). O frame completo continua responsabilidade exclusiva de
- * nk700_hid_on_bal_data(), por evento; as duas funções não compartilham
- * estado.
+ * periódico fixo com o eixo parado (§8.3), G<rpm> só quando o valor
+ * calculado mudar de fato com o eixo girando (§8.2). O frame completo
+ * continua responsabilidade exclusiva de nk700_hid_on_bal_data(), por
+ * evento; as duas funções não compartilham estado.
  *
  *  - Auto-start: na primeira vez que a USB estiver configurada, emula o
  *    recebimento do comando "HBT;100" (chama ExecCmd literalmente), porque
@@ -71,7 +71,11 @@ void nk700_usb_device_init(void);
  *    confirmado por log real (26/08/2026): o aparelho original nunca fica
  *    mais de ~1 s mudo, e um clone que fica mudo por vários segundos nessa
  *    janela faz o software oficial soltar um aviso genérico de inatividade.
- *    Endpoint ocupado no instante do heartbeat → o tick é descartado, sem
+ *  - Girando, manda só quando o RPM muda (não por tempo fixo): a fonte,
+ *    Bal.RPM.RPMCalc, só é recalculada 1x/s — mandar mais rápido que isso
+ *    só repetiria o mesmo número, o que o aparelho original nunca faz
+ *    (confirmado pelo mesmo log).
+ *  - Endpoint ocupado no instante do heartbeat → o tick é descartado, sem
  *    retentativa.
  */
 void nk700_hid_task(void);
